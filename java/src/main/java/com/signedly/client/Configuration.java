@@ -15,7 +15,7 @@ package com.signedly.client;
 
 @javax.annotation.Generated(value = "org.openapitools.codegen.languages.JavaClientCodegen", comments = "Generator version: 7.10.0")
 public class Configuration {
-    public static final String VERSION = "0.1.2";
+    public static final String VERSION = "0.1.3";
 
     private static ApiClient defaultApiClient = new ApiClient();
 

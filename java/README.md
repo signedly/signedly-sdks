@@ -409,14 +409,14 @@ Java 11+
 <dependency>
   <groupId>com.signedly</groupId>
   <artifactId>signedly-sdk</artifactId>
-  <version>0.1.2</version>
+  <version>0.1.3</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation "com.signedly:signedly-sdk:0.1.2"
+implementation "com.signedly:signedly-sdk:0.1.3"
 ```
 
 ### Logging in
