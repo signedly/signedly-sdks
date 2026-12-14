@@ -401,14 +401,14 @@ PHP 7.4 and later, with Guzzle 7 or 8.
 composer require signedly/sdk
 ```
 
-Generate a client ID and secret in Signedly under **Account & Settings → API** (test keys for the sandbox, live keys for real documents). The helper fetches the access token on the first call and renews it before it expires.
+Generate a client ID and secret in Signedly under **Account & Settings → API** (test keys for the sandbox, live keys for real documents). The helper fetches the access token on the first call and renews it before it expires. With `$auth->client()` as the API's HTTP client, a call refused with 429 and a `Retry-After` header (too many calls this minute) is sent again after that many seconds, at most 60, up to 3 times; then it fails with the last 429. A 429 without `Retry-After` (this month's test documents are used up) fails at once. `new SignedlyAuth($id, $secret, $host, 0)` turns this off; the fifth argument sets the longest wait in seconds.
 
 ```php
 <?php
 require_once(__DIR__ . '/vendor/autoload.php');
 
 $auth = new \Signedly\Helpers\SignedlyAuth($clientId, $clientSecret);
-$documents = (new \Signedly\Api\DocumentsApi(null, $auth->config()))->listDocuments();
+$documents = (new \Signedly\Api\DocumentsApi($auth->client(), $auth->config()))->listDocuments();
 ```
 
 Call `$auth->config()` again in long-running jobs, so the token is renewed. Check every webhook event with `\Signedly\Helpers\Webhook::verifySignature($secret, $header, $rawBody)`, passing the raw request body.

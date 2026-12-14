@@ -8,6 +8,13 @@
 
 The access token is fetched on the first call and renewed (refresh token, then
 the keys again) shortly before it expires.
+
+A call refused with 429 and a Retry-After header (too many calls this minute) is
+sent again after that many seconds (at most 60), up to 3 times; then it raises
+ApiException with the last 429. A 429 without Retry-After (this month's test
+documents are used up) raises at once. A refused call did nothing, so sending it
+again is safe, uploads and sends included. SignedlyClient(..., retries=0) turns
+this off.
 """
 
 import hashlib
@@ -15,6 +22,8 @@ import hmac
 import threading
 import time
 from datetime import datetime, timezone
+
+from urllib3.util.retry import Retry
 
 from signedly.api.authentication_api import AuthenticationApi
 from signedly.api_client import ApiClient
@@ -26,6 +35,8 @@ from signedly.models.refresh_access_token_request import RefreshAccessTokenReque
 LIVE_HOST = "https://l0ads.signedly.com"
 RENEW_BEFORE = 120  # seconds before expiry
 SIGNATURE_TOLERANCE = 300  # seconds
+RETRIES = 3  # times a 429 with Retry-After is sent again
+MAX_WAIT = 60  # seconds, the longest wait before sending it again
 
 
 def _seconds(moment):
@@ -36,19 +47,83 @@ def _seconds(moment):
     return moment.timestamp()
 
 
-class SignedlyClient:
-    """An ApiClient that logs in with the client ID and secret and keeps the
-    access token fresh. Pass `api_client` to any generated API class."""
+def retry_after(response):
+    """The seconds a 429 says to wait (its Retry-After header), or None."""
+    if response.status != 429:
+        return None
+    try:
+        seconds = int(str(response.getheader("Retry-After")).strip())
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None
 
-    def __init__(self, client_id, client_secret, host=LIVE_HOST):
+
+class RetryingApiClient(ApiClient):
+    """An ApiClient that sends a call refused with 429 and Retry-After again after
+    that many seconds (at most `max_wait`), up to `retries` times."""
+
+    def __init__(self, configuration=None, retries=RETRIES, max_wait=MAX_WAIT):
+        configuration = configuration or Configuration()
+        if configuration.retries is None:
+            # urllib3's default retries a 429 GET itself, waiting as long as
+            # Retry-After says (no cap) and with the same token: leave 429s to
+            # call_api below, and keep its retries of failed connections.
+            configuration.retries = Retry(3, respect_retry_after_header=False)
+        super().__init__(configuration)
+        self.retries, self.max_wait = retries, max_wait
+
+    def call_api(
+        self,
+        method,
+        url,
+        header_params=None,
+        body=None,
+        post_params=None,
+        _request_timeout=None,
+    ):
+        attempt = 0
+        while True:
+            # Copies: the REST client removes a multipart call's Content-Type from
+            # the headers it gets, so a second try with the same dict sends no body.
+            response = super().call_api(
+                method,
+                url,
+                dict(header_params) if header_params is not None else None,
+                body,
+                list(post_params) if post_params is not None else None,
+                _request_timeout,
+            )
+            wait = retry_after(response)
+            if wait is None or attempt >= self.retries:
+                return response
+            response.read()  # frees the connection
+            time.sleep(min(wait, self.max_wait))
+            attempt += 1
+            # The waits can outlast the token: ask for it again.
+            if header_params and "Authorization" in header_params:
+                bearer = self.configuration.auth_settings().get("Bearer")
+                if bearer and bearer.get("value"):
+                    header_params["Authorization"] = bearer["value"]
+
+
+class SignedlyClient:
+    """An ApiClient that logs in with the client ID and secret, keeps the
+    access token fresh and sends a call refused with 429 and Retry-After again.
+    Pass `api_client` to any generated API class."""
+
+    def __init__(
+        self, client_id, client_secret, host=LIVE_HOST, retries=RETRIES, max_wait=MAX_WAIT
+    ):
         self.client_id, self.client_secret = client_id, client_secret
         self.configuration = Configuration(host=host)
         self.configuration.refresh_api_key_hook = self._ensure_token
         # Configuration.auth_settings() only asks for the key (and so runs the hook)
         # when "Bearer" is already in api_key; without this, requests carry no token.
         self.configuration.api_key["Bearer"] = ""
-        self.api_client = ApiClient(self.configuration)
-        self._auth = AuthenticationApi(ApiClient(Configuration(host=host)))
+        self.api_client = RetryingApiClient(self.configuration, retries, max_wait)
+        self._auth = AuthenticationApi(
+            RetryingApiClient(Configuration(host=host), retries, max_wait)
+        )
         self._lock = threading.Lock()
         self._expires = self._refresh_expires = 0
         self._refresh_token = None

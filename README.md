@@ -9,6 +9,13 @@ PHP and Java**. Each is generated from the API's OpenAPI spec
   on the first call and renewed (refresh token, then the keys again) before it
   expires. A refused refresh token (signed out, or replaced) makes the client log
   in again with the keys.
+- **Wait out the per-minute limit:** a call refused with 429 and a `Retry-After`
+  header (too many calls this minute) is sent again after that many seconds, at
+  most 60, up to 3 times; then it fails with the last 429 as usual. A 429 without
+  `Retry-After` (this month's test documents are used up) fails at once. A refused
+  call did nothing, so sending it again is safe, uploads and sends included. Each
+  helper takes a retry count (0 turns it off) and a longest wait; in PHP the retry
+  comes with `$auth->client()` as the API's HTTP client.
 - **Check webhook signatures:** `Signedly-Signature` against the endpoint's secret,
   refused when older than 5 minutes. A header with several `v1` values (one per
   secret while a secret is being rotated) verifies when any of them matches.
@@ -79,7 +86,7 @@ status (403) and the message gives the reason.
 
 ```php
 $auth = new \Signedly\Helpers\SignedlyAuth($clientId, $clientSecret);
-$documents = (new \Signedly\Api\DocumentsApi(null, $auth->config()))->listDocuments();
+$documents = (new \Signedly\Api\DocumentsApi($auth->client(), $auth->config()))->listDocuments();
 ```
 
 Call `$auth->config()` again in long-running jobs, so the token is renewed.
@@ -189,7 +196,8 @@ their emails start with `[TEST]`, they aren't billed, and an organisation can ma
     checks JSON request bodies), and no PHP file may give a deprecation line
     when loaded with every error shown;
   - each SDK logs in through its helper against a fake Signedly and must send the
-    token (`scripts/fake_signedly.py`; Java's `LoginTest`).
+    token and wait out a 429 (`scripts/fake_signedly.py --busy`; Java's `LoginTest`
+    and `RetryTest`).
 - `spec-integration.yml`, daily, by hand, or on a `backend-integration-updated` repository dispatch: fails when backend `integration` would serve a different spec than the committed one (an /ap1/ change merged there), so refresh the spec with `scripts/spec-from-backend.sh`. It reads the private backend repo with the secret `BACKEND_READ_TOKEN` (read access to signedly/backend contents); without it the job only says so.
 - `spec-check.yml`, weekly and by hand: fails when production serves a different spec than the committed one. Between an /ap1/ change reaching integration and the backend release that is expected; after a release it must pass, and the new SDK versions are published.
 

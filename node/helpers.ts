@@ -9,8 +9,15 @@
  *
  * The access token is fetched on the first call and renewed (refresh token, then
  * the keys again) shortly before it expires.
+ *
+ * A call refused with 429 and a Retry-After header (too many calls this minute) is
+ * sent again after that many seconds (at most 60), up to 3 times; then it rejects
+ * with the last 429. A 429 without Retry-After (this month's test documents are
+ * used up) rejects at once. A refused call did nothing, so sending it again is
+ * safe, uploads and sends included. `{ retries: 0 }` turns this off.
  */
 import { createHmac, timingSafeEqual } from "crypto";
+import globalAxios, { AxiosAdapter, AxiosResponse } from "axios";
 import { AuthenticationApi } from "./api";
 import { Configuration } from "./configuration";
 
@@ -34,12 +41,70 @@ type TokenAnswer = {
 const RENEW_BEFORE_MS = 120_000;
 const SIGNATURE_TOLERANCE_S = 300;
 
+export type RetryOptions = {
+    /** Times a 429 with Retry-After is sent again (default 3; 0 turns it off). */
+    retries?: number;
+    /** The longest wait before sending it again, in seconds (default 60). */
+    maxWait?: number;
+    /** How to wait (tests replace it). */
+    sleep?: (ms: number) => Promise<void>;
+};
+
+/** The seconds a 429 says to wait (its Retry-After header), or undefined. */
+export function retryAfterSeconds(response?: Pick<AxiosResponse, "status" | "headers">): number | undefined {
+    if (!response || response.status !== 429) return undefined;
+    const headers: any = response.headers ?? {};
+    const value = typeof headers.get === "function" ? headers.get("retry-after") : headers["retry-after"];
+    const text = String(value ?? "").trim();
+    if (!/^\d+$/.test(text)) return undefined;
+    return Number(text);
+}
+
+/** An axios adapter that sends a call refused with 429 and Retry-After again.
+ * `authorization`, when given, is asked again before each new try, since the
+ * waits can outlast the token. A body that can't be read twice (a stream) is
+ * never sent again. */
+export function retryingAdapter(
+    options: RetryOptions = {},
+    authorization?: () => Promise<string>,
+): AxiosAdapter {
+    const retries = options.retries ?? 3;
+    const maxWait = options.maxWait ?? 60;
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+    return async (config) => {
+        const send = globalAxios.getAdapter(globalAxios.defaults.adapter);
+        const resendable = typeof (config.data as any)?.pipe !== "function";
+        for (let attempt = 0; ; attempt++) {
+            let response: AxiosResponse | undefined;
+            let failure: any;
+            try {
+                response = await send(config);
+            } catch (error: any) {
+                failure = error;
+                response = error?.response;
+            }
+            const wait = retryAfterSeconds(response);
+            if (wait === undefined || attempt >= retries || !resendable) {
+                if (failure) throw failure;
+                return response as AxiosResponse;
+            }
+            await sleep(Math.min(wait, maxWait) * 1000);
+            if (authorization && config.headers?.has?.("Authorization")) {
+                config.headers.set("Authorization", await authorization());
+            }
+        }
+    };
+}
+
 export function signedlyConfiguration(
     clientId: string,
     clientSecret: string,
     basePath: string = LIVE_HOST,
+    retry: RetryOptions = {},
 ): Configuration {
-    const auth = new AuthenticationApi(new Configuration({ basePath }));
+    const auth = new AuthenticationApi(
+        new Configuration({ basePath, baseOptions: { adapter: retryingAdapter(retry) } }),
+    );
     let access = "";
     let refresh = "";
     let expires = 0;
@@ -73,15 +138,17 @@ export function signedlyConfiguration(
         if (data.refresh_token_expiry_date) refreshExpires = Date.parse(data.refresh_token_expiry_date);
     }
 
+    const apiKey = async () => {
+        if (Date.now() >= expires - RENEW_BEFORE_MS) {
+            pending = pending ?? renew().finally(() => (pending = null));
+            await pending;
+        }
+        return `Bearer ${access}`;
+    };
     return new Configuration({
         basePath,
-        apiKey: async () => {
-            if (Date.now() >= expires - RENEW_BEFORE_MS) {
-                pending = pending ?? renew().finally(() => (pending = null));
-                await pending;
-            }
-            return `Bearer ${access}`;
-        },
+        apiKey,
+        baseOptions: { adapter: retryingAdapter(retry, apiKey) },
     });
 }
 

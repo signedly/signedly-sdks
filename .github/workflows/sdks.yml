@@ -36,9 +36,9 @@ jobs:
         with: { python-version: "${{ matrix.python }}" }
       - run: pip install ./python pytest
       - run: cd python && pytest -q test/test_helpers.py
-      - name: Logs in, sends the token and uploads a PDF (fake Signedly)
+      - name: Logs in, sends the token, waits out a 429 and uploads a PDF (fake Signedly)
         run: |
-          python3 scripts/fake_signedly.py 8765 &
+          python3 scripts/fake_signedly.py 8765 --busy &
           for i in $(seq 40); do curl -s -o /dev/null localhost:8765 && break; sleep 0.25; done
           python -c '
           from signedly.helpers import SignedlyClient
@@ -58,9 +58,9 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: "${{ matrix.node }}" }
       - run: cd node && npm install && npm run build && node --test helpers.test.mjs
-      - name: Logs in, sends the token and uploads a PDF (fake Signedly)
+      - name: Logs in, sends the token, waits out a 429 and uploads a PDF (fake Signedly)
         run: |
-          python3 scripts/fake_signedly.py 8765 &
+          python3 scripts/fake_signedly.py 8765 --busy &
           for i in $(seq 40); do curl -s -o /dev/null localhost:8765 && break; sleep 0.25; done
           cd node && node -e '
           const { DocumentsApi } = require("./dist");
@@ -95,15 +95,15 @@ jobs:
           find lib test -name '*.php' -print0 \
             | xargs -0 -n1 php -d error_reporting=-1 -d display_errors=1 -l > /tmp/php-lint.txt 2>&1 || true
           ! grep -E 'Deprecated:|Warning:|Notice:|Parse error|Fatal error' /tmp/php-lint.txt
-      - name: Logs in, sends the token and uploads a PDF (fake Signedly)
+      - name: Logs in, sends the token, waits out a 429 and uploads a PDF (fake Signedly)
         run: |
-          python3 scripts/fake_signedly.py 8765 &
+          python3 scripts/fake_signedly.py 8765 --busy &
           for i in $(seq 40); do curl -s -o /dev/null localhost:8765 && break; sleep 0.25; done
           printf '%%PDF-1.4 test' > /tmp/t.pdf
           cd php && php -r '
           require "vendor/autoload.php";
           $auth = new \Signedly\Helpers\SignedlyAuth("id", "secret", "http://127.0.0.1:8765");
-          $documents = new \Signedly\Api\DocumentsApi(null, $auth->config());
+          $documents = new \Signedly\Api\DocumentsApi($auth->client(), $auth->config());
           if ($documents->listDocuments()->getCount() !== 0) exit(1);
           exit($documents->uploadDocument(new \SplFileObject("/tmp/t.pdf"), "t", 2)->getIsTest() ? 0 : 1);'
       - name: The Packagist package (root composer.json) installs php/lib
@@ -127,4 +127,4 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: "${{ matrix.java }}", cache: maven }
-      - run: cd java && mvn -B -q test -Dtest='WebhookTest,LoginTest' -Dsurefire.failIfNoSpecifiedTests=false
+      - run: cd java && mvn -B -q test -Dtest='WebhookTest,LoginTest,RetryTest' -Dsurefire.failIfNoSpecifiedTests=false
