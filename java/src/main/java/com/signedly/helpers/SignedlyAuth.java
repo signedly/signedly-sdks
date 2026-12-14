@@ -6,6 +6,7 @@ import com.signedly.client.ApiException;
 import com.signedly.model.GetAccessTokenRequest;
 import com.signedly.model.RefreshAccessToken200Response;
 import com.signedly.model.RefreshAccessTokenRequest;
+import java.net.http.HttpClient;
 import java.time.Instant;
 
 /**
@@ -19,9 +20,18 @@ import java.time.Instant;
  * Every request carries a fresh access token: fetched on the first call, renewed
  * (refresh token, then the keys again) shortly before it expires. When Signedly refuses
  * the keys, the API call throws that {@link ApiException} (403 and the reason).
+ *
+ * <p>A call refused with 429 and a {@code Retry-After} header (too many calls this
+ * minute) is sent again after that many seconds (at most 60), up to 3 times; then it
+ * throws {@link ApiException} with the last 429. A 429 without {@code Retry-After} (this
+ * month's test documents are used up) throws at once. A refused call did nothing, so
+ * sending it again is safe, uploads and sends included. {@code client(id, secret, host,
+ * 0, 60)} turns this off. See {@link RetryingHttpClient}.
  */
 public final class SignedlyAuth {
   public static final String LIVE_HOST = "https://l0ads.signedly.com";
+  public static final int RETRIES = 3;
+  public static final long MAX_WAIT_SECONDS = 60;
   private static final long RENEW_BEFORE_SECONDS = 120;
 
   private final String clientId;
@@ -32,11 +42,12 @@ public final class SignedlyAuth {
   private Instant expires = Instant.EPOCH;
   private Instant refreshExpires = Instant.EPOCH;
 
-  private SignedlyAuth(String clientId, String clientSecret, String host) {
+  private SignedlyAuth(String clientId, String clientSecret, String host, HttpClient.Builder http) {
     this.clientId = clientId;
     this.clientSecret = clientSecret;
     ApiClient plain = new ApiClient();
     plain.updateBaseUri(host);
+    plain.setHttpClientBuilder(http);
     this.auth = new AuthenticationApi(plain);
   }
 
@@ -45,9 +56,41 @@ public final class SignedlyAuth {
   }
 
   public static ApiClient client(String clientId, String clientSecret, String host) {
-    SignedlyAuth tokens = new SignedlyAuth(clientId, clientSecret, host);
+    return client(clientId, clientSecret, host, RETRIES, MAX_WAIT_SECONDS);
+  }
+
+  /**
+   * @param retries times a 429 with Retry-After is sent again (0 turns it off)
+   * @param maxWaitSeconds the longest wait before sending it again
+   */
+  public static ApiClient client(
+      String clientId, String clientSecret, String host, int retries, long maxWaitSeconds) {
+    return client(clientId, clientSecret, host, retries, maxWaitSeconds, Thread::sleep);
+  }
+
+  static ApiClient client(
+      String clientId,
+      String clientSecret,
+      String host,
+      int retries,
+      long maxWaitSeconds,
+      RetryingHttpClient.Sleeper sleeper) {
+    SignedlyAuth tokens =
+        new SignedlyAuth(
+            clientId,
+            clientSecret,
+            host,
+            new RetryingHttpClient.Builder(
+                HttpClient.newBuilder(), retries, maxWaitSeconds, null, sleeper));
     ApiClient client = new ApiClient();
     client.updateBaseUri(host);
+    client.setHttpClientBuilder(
+        new RetryingHttpClient.Builder(
+            HttpClient.newBuilder(),
+            retries,
+            maxWaitSeconds,
+            () -> "Bearer " + tokens.token(),
+            sleeper));
     return client.setRequestInterceptor(
         request -> request.header("Authorization", "Bearer " + tokens.token()));
   }

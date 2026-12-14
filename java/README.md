@@ -421,7 +421,7 @@ implementation "com.signedly:signedly-sdk:0.1.2"
 
 ### Logging in
 
-Generate a client ID and secret in Signedly under **Account & Settings → API** (test keys for the sandbox, live keys for real documents). The helper fetches the access token on the first call and renews it before it expires.
+Generate a client ID and secret in Signedly under **Account & Settings → API** (test keys for the sandbox, live keys for real documents). The helper fetches the access token on the first call and renews it before it expires. A call refused with 429 and a `Retry-After` header (too many calls this minute) is sent again after that many seconds, at most 60, up to 3 times; then it fails with the last 429. A 429 without `Retry-After` (this month's test documents are used up) fails at once. `SignedlyAuth.client(id, secret, host, 0, 60)` turns this off (retries, then the longest wait in seconds).
 
 ```java
 import com.signedly.api.DocumentsApi;

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
 import { DocumentsApi } from "./dist/index.js";
-import { SignedlyAuthError, signedlyConfiguration, verifyWebhookSignature } from "./dist/helpers.js";
+import { SignedlyAuthError, retryAfterSeconds, signedlyConfiguration, verifyWebhookSignature } from "./dist/helpers.js";
 
 const sign = (secret, t, body) =>
     `t=${t},v1=${createHmac("sha256", secret).update(`${t}.${body}`).digest("hex")}`;
@@ -177,4 +177,133 @@ test("refused keys raise a SignedlyAuthError with the server's reason", async ()
     } finally {
         await fake.close();
     }
+});
+
+
+// 429 retries ----------------------------------------------------------------------
+
+/** A local Signedly whose document list and upload answer each scripted
+ * [status, headers] in turn, then 200; records what each call sent. */
+async function busySignedly(script) {
+    const calls = [];
+    let tokens = 0;
+    const server = createServer((request, response) => {
+        const chunks = [];
+        request.on("data", (chunk) => chunks.push(chunk));
+        request.on("end", () => {
+            const body = Buffer.concat(chunks).toString("latin1");
+            const path = request.url.split("?")[0];
+            const send = (status, data, headers = {}) => {
+                response.writeHead(status, { "Content-Type": "application/json", ...headers });
+                response.end(JSON.stringify(data));
+            };
+            if (path === "/ap1/token/") {
+                tokens += 1;
+                // Expired at once, so every call asks for a new token.
+                return send(200, { access_token: `tok-${tokens}`, expiry_date: new Date(0).toISOString() });
+            }
+            calls.push({ path, authorization: request.headers.authorization, body });
+            const [status, headers] = script.shift() ?? [200, {}];
+            if (status !== 200) return send(status, { detail: "Request was throttled." }, headers);
+            if (path === "/ap1/upload/") return send(200, { id: "1", is_test: true });
+            return send(200, { count: 0, results: [] });
+        });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const basePath = `http://127.0.0.1:${server.address().port}`;
+    return { basePath, calls, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+function recordingSleep() {
+    const waits = [];
+    return { waits, sleep: async (ms) => void waits.push(ms) };
+}
+
+test("a 429 with Retry-After is sent again after the wait, with the token asked again", async () => {
+    const fake = await busySignedly([[429, { "Retry-After": "7" }]]);
+    const { waits, sleep } = recordingSleep();
+    try {
+        const documents = new DocumentsApi(signedlyConfiguration("id", "secret", fake.basePath, { sleep }));
+        assert.equal((await documents.listDocuments()).data.count, 0);
+        assert.deepEqual(waits, [7000]);
+        assert.equal(fake.calls.length, 2);
+        assert.notEqual(fake.calls[0].authorization, fake.calls[1].authorization);
+        assert.match(fake.calls[1].authorization, /^Bearer tok-/);
+    } finally {
+        await fake.close();
+    }
+});
+
+test("three 429s, then the fourth rejects with the 429", async () => {
+    const fake = await busySignedly(Array(4).fill([429, { "Retry-After": "1" }]));
+    const { waits, sleep } = recordingSleep();
+    try {
+        const documents = new DocumentsApi(signedlyConfiguration("id", "secret", fake.basePath, { sleep }));
+        await assert.rejects(documents.listDocuments(), (error) => error.response?.status === 429);
+        assert.deepEqual(waits, [1000, 1000, 1000]);
+        assert.equal(fake.calls.length, 4);
+    } finally {
+        await fake.close();
+    }
+});
+
+test("a long Retry-After waits at most 60 seconds", async () => {
+    const fake = await busySignedly([[429, { "Retry-After": "3600" }]]);
+    const { waits, sleep } = recordingSleep();
+    try {
+        const documents = new DocumentsApi(signedlyConfiguration("id", "secret", fake.basePath, { sleep }));
+        await documents.listDocuments();
+        assert.deepEqual(waits, [60000]);
+    } finally {
+        await fake.close();
+    }
+});
+
+test("a 429 without a usable Retry-After rejects at once (the monthly test documents)", async () => {
+    for (const headers of [{}, { "Retry-After": "soon" }, { "Retry-After": "-1" }]) {
+        const fake = await busySignedly([[429, headers]]);
+        const { waits, sleep } = recordingSleep();
+        try {
+            const documents = new DocumentsApi(signedlyConfiguration("id", "secret", fake.basePath, { sleep }));
+            await assert.rejects(documents.listDocuments(), (error) => error.response?.status === 429);
+            assert.equal(fake.calls.length, 1, JSON.stringify(headers));
+            assert.deepEqual(waits, []);
+        } finally {
+            await fake.close();
+        }
+    }
+});
+
+test("retries: 0 turns it off", async () => {
+    const fake = await busySignedly([[429, { "Retry-After": "1" }]]);
+    const { sleep } = recordingSleep();
+    try {
+        const config = signedlyConfiguration("id", "secret", fake.basePath, { retries: 0, sleep });
+        await assert.rejects(new DocumentsApi(config).listDocuments());
+        assert.equal(fake.calls.length, 1);
+    } finally {
+        await fake.close();
+    }
+});
+
+test("an upload refused with 429 is sent again whole", async () => {
+    const fake = await busySignedly([[429, { "Retry-After": "0" }]]);
+    const { sleep } = recordingSleep();
+    try {
+        const documents = new DocumentsApi(signedlyConfiguration("id", "secret", fake.basePath, { sleep }));
+        const pdf = new Blob([Buffer.from("%PDF-1.4 retried")], { type: "application/pdf" });
+        assert.equal((await documents.uploadDocument(pdf, "t", 2)).data.is_test, true);
+        assert.equal(fake.calls.length, 2);
+        for (const call of fake.calls) assert.match(call.body, /%PDF-1\.4 retried/);
+    } finally {
+        await fake.close();
+    }
+});
+
+test("retryAfterSeconds reads whole seconds from a 429 only", () => {
+    assert.equal(retryAfterSeconds({ status: 429, headers: { "retry-after": "12" } }), 12);
+    assert.equal(retryAfterSeconds({ status: 429, headers: { "retry-after": "0" } }), 0);
+    assert.equal(retryAfterSeconds({ status: 429, headers: {} }), undefined);
+    assert.equal(retryAfterSeconds({ status: 503, headers: { "retry-after": "12" } }), undefined);
+    assert.equal(retryAfterSeconds(undefined), undefined);
 });
