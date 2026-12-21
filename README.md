@@ -276,3 +276,9 @@ password manager, and add a second owner.
 ## License
 
 MIT, see `LICENSE`.
+
+
+## Supply chain
+
+Workflow actions are pinned to a commit, with the version in a comment; Dependabot
+proposes updates monthly (`.github/dependabot.yml`).
