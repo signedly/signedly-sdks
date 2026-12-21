@@ -15,8 +15,8 @@ jobs:
     name: Generated code matches the spec
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: "25" }
       - run: scripts/generate.sh
       - name: No difference after regenerating
@@ -31,8 +31,8 @@ jobs:
       matrix:
         python: ["3.8", "3.14"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "${{ matrix.python }}" }
       - run: pip install ./python pytest
       - run: cd python && pytest -q test/test_helpers.py
@@ -54,8 +54,8 @@ jobs:
       matrix:
         node: ["20", "26"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: "${{ matrix.node }}" }
       - run: cd node && npm install && npm run build && node --test helpers.test.mjs
       - name: Logs in, sends the token, waits out a 429 and uploads a PDF (fake Signedly)
@@ -81,8 +81,8 @@ jobs:
         guzzle: ["7", "8"]
     name: php (${{ matrix.php }}, Guzzle ${{ matrix.guzzle }})
     steps:
-      - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with: { php-version: "${{ matrix.php }}", tools: composer }
       - run: |
           cd php
@@ -124,7 +124,7 @@ jobs:
       matrix:
         java: ["11", "25"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-java@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with: { distribution: temurin, java-version: "${{ matrix.java }}", cache: maven }
       - run: cd java && mvn -B -q test -Dtest='WebhookTest,LoginTest,RetryTest' -Dsurefire.failIfNoSpecifiedTests=false
